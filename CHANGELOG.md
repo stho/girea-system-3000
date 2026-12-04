@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Heating status of the room thermostat (`hvac_action`: heating / idle). The
+  thermostat reports it only as a notification over an open Bluetooth connection
+  (object 0065, property F8: 01 = heating, 00 = not heating), not in the
+  broadcasts. The integration therefore keeps a connection to the thermostat open
+  and opens it again after it dropped. While it is open the Gira app cannot
+  connect and one connection slot of the Bluetooth proxy is used;
+  `THERMOSTAT_PERSISTENT_CONNECTION` in `gira_ble.py` switches this off. The
+  status is read once after connecting and then every minute; the device itself
+  switches it only after a dead time of about 30 s after a change of the target
+  temperature.
+- The measured and target temperature are also taken from the notifications of
+  the open connection, since the device does not broadcast while it is connected.
+
+## Release 1.3.0
+
+### Added
+- Gira room thermostat (read only): measured and target temperature as sensors,
+  taken from the Bluetooth broadcasts (no connection needed). Choose the device
+  type "Room thermostat" when adding the device. The target temperature is
+  confirmed by logs, the measured temperature is very likely, see
+  `GIRA_SYSTEM_3000_BLUETOOTH.md`.
+- Week schedule of the room thermostat, in the text format of the MAX! integration
+  (`5,06:00,21,18:00,5`): a text entity per weekday, buttons to transfer, discard
+  and read the schedule, and a switch "Wochenplan aktiv". The schedule is written
+  to the time program of the thermostat ("Erweitert" mode, up to 40 switch
+  points) and the clock of the thermostat is set when it is transferred.
+- Dashboard card "Gira Wochenprofil" (`custom:gira-week-profile-card`) to view and
+  edit the week schedule, in the look of the MAX! week profile card. The integration
+  loads it automatically, no dashboard resource is needed.
+
 ## Release 1.2.0
 
 ### Added

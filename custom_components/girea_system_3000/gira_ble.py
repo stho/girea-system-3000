@@ -86,6 +86,12 @@ THERMOSTAT_HEATING_PREFIX = bytearray.fromhex("F7006501F81001")
 THERMOSTAT_PERSISTENT_CONNECTION = True
 RECONNECT_DELAY_MIN = 5  # seconds
 RECONNECT_DELAY_MAX = 60  # seconds
+# Heating status: read right after connecting and then now and then, so the
+# state is known after a restart and a lost notification gets corrected. The
+# device itself changes the value only after a dead time of about 30 s.
+OBJ_THERMOSTAT = 0x0065
+PID_HEATING = 0xF8
+HEATING_POLL_INTERVAL = 60  # seconds
 DPT9_INVALID = 0x7FFF
 
 
@@ -549,7 +555,7 @@ class GiraBLEClient:
                         # A command opened the connection in the meantime
                         self._disconnected.clear()
                 delay = RECONNECT_DELAY_MIN
-                await self._disconnected.wait()
+                await self._async_poll_heating_until_disconnected()
                 LOGGER.debug("The connection to %s dropped, opening it again.", self.name)
                 await asyncio.sleep(RECONNECT_DELAY_MIN)
             except (BleakError, TimeoutError, HomeAssistantError) as e:
@@ -561,6 +567,31 @@ class GiraBLEClient:
             except Exception:  # noqa: BLE001 - the task must not die
                 LOGGER.exception("Unexpected error in the connection to %s", self.name)
                 await asyncio.sleep(RECONNECT_DELAY_MAX)
+
+    async def _async_poll_heating_until_disconnected(self) -> None:
+        """Read the heating status now and then every HEATING_POLL_INTERVAL seconds,
+        until the connection drops."""
+        while True:
+            await self._async_read_heating()
+            try:
+                async with asyncio.timeout(HEATING_POLL_INTERVAL):
+                    await self._disconnected.wait()
+                return
+            except TimeoutError:
+                continue
+
+    async def _async_read_heating(self) -> None:
+        """Ask the thermostat whether it is heating and hand the answer on."""
+        try:
+            (data,) = await self.async_exchange(
+                [read_frame(OBJ_THERMOSTAT, PID_HEATING)], confirm=True
+            )
+        except (BleakError, TimeoutError, HomeAssistantError) as e:
+            LOGGER.debug("Could not read the heating status of %s: %s", self.name, e)
+            return
+        LOGGER.debug("Heating status read from %s: %s", self.name, data.hex() if data else None)
+        if data and self._update_callback is not None:
+            self._update_callback({"heating": data[0] != 0})
 
     async def _async_connect_persistent(self) -> None:
         """Connect, enable notifications and keep the connection open."""

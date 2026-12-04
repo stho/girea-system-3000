@@ -10,7 +10,9 @@
   and opens it again after it dropped. While it is open the Gira app cannot
   connect and one connection slot of the Bluetooth proxy is used;
   `THERMOSTAT_PERSISTENT_CONNECTION` in `gira_ble.py` switches this off. The
-  status is unknown until the thermostat reports its next change.
+  status is read once after connecting and then every minute; the device itself
+  switches it only after a dead time of about 30 s after a change of the target
+  temperature.
 - The measured and target temperature are also taken from the notifications of
   the open connection, since the device does not broadcast while it is connected.
 

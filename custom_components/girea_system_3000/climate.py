@@ -44,7 +44,7 @@ class GireaThermostat(
 
     _attr_has_entity_name = True
     _attr_name = None  # the entity is the main feature of the device
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
     # The thermostat has no switch for the operating mode that is known
     _attr_hvac_modes = [HVACMode.HEAT]
@@ -78,13 +78,13 @@ class GireaThermostat(
         return True
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         """Last measured temperature received in a broadcast."""
         data = self.coordinator.data
         return data.get("temperature") if data else None
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         """Last target temperature received in a broadcast."""
         data = self.coordinator.data
         return data.get("setpoint") if data else None

@@ -6,6 +6,7 @@ from typing import Any
 from homeassistant.components.climate import (
     ClimateEntity,
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -87,6 +88,17 @@ class GireaThermostat(
         """Last target temperature received in a broadcast."""
         data = self.coordinator.data
         return data.get("setpoint") if data else None
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        """Heating or idle, as the thermostat reports it over the open connection.
+
+        Unknown (None) until the thermostat has reported the status once.
+        """
+        data = self.coordinator.data
+        if not data or "heating" not in data:
+            return None
+        return HVACAction.HEATING if data["heating"] else HVACAction.IDLE
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the target temperature (raises HomeAssistantError if it fails)."""

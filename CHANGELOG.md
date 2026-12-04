@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Heating status of the room thermostat (`hvac_action`: heating / idle). The
+  thermostat reports it only as a notification over an open Bluetooth connection
+  (object 0065, property F8: 01 = heating, 00 = not heating), not in the
+  broadcasts. The integration therefore keeps a connection to the thermostat open
+  and opens it again after it dropped. While it is open the Gira app cannot
+  connect and one connection slot of the Bluetooth proxy is used;
+  `THERMOSTAT_PERSISTENT_CONNECTION` in `gira_ble.py` switches this off. The
+  status is unknown until the thermostat reports its next change.
+- The measured and target temperature are also taken from the notifications of
+  the open connection, since the device does not broadcast while it is connected.
+
 ## Release 1.3.0
 
 ### Added

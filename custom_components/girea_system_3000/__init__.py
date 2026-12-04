@@ -111,6 +111,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, address, name, thermostat=device_type == DEVICE_TYPE_THERMOSTAT
     )
 
+    if device_type == DEVICE_TYPE_THERMOSTAT:
+        # Values that arrive over the open connection (e.g. the heating status)
+        client.set_update_callback(coordinator.async_apply_thermostat_update)
+
     # Store both client and coordinator
     data = hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "coordinator": coordinator,
@@ -134,6 +138,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Only start the coordinator after all platforms have had a chance to subscribe.
     entry.async_on_unload(coordinator.async_start())
+    if device_type == DEVICE_TYPE_THERMOSTAT:
+        # Keep a connection open: the heating status is only sent over it
+        client.async_start_persistent()
     # Note: async_start() returns an unsubscribe callback, which async_on_unload()
     # calls when the entry is unloaded.
 

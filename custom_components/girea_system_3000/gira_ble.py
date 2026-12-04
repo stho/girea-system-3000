@@ -1,7 +1,7 @@
 """Bluetooth LE communication for Gira System 3000 devices."""
 import asyncio
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -72,6 +72,20 @@ MOVEMENT_PREFIX = bytearray.fromhex("F7032001F71001")
 #   object 0x0065, property 0xFF: target temperature   (assumed)
 THERMOSTAT_TEMPERATURE_PREFIX = bytearray.fromhex("F7014101FE1001")
 THERMOSTAT_SETPOINT_PREFIX = bytearray.fromhex("F7006501FF1001")
+# Notification after a written target temperature (same layout, property F5)
+THERMOSTAT_SETPOINT_WRITTEN_PREFIX = bytearray.fromhex("F7006501F51001")
+# Heating status (object 0065, property F8): 01 = heating, 00 = not heating.
+# Observed only as a notification while a GATT connection is open, never in
+# the passive broadcasts.
+THERMOSTAT_HEATING_PREFIX = bytearray.fromhex("F7006501F81001")
+
+# The heating status is only sent over an open GATT connection. So the thermostat
+# keeps one open all the time (reconnecting when it drops). Set to False to go back
+# to short connections that are only opened for a command. While the connection is
+# open the Gira app cannot connect and one connection slot of the proxy is used.
+THERMOSTAT_PERSISTENT_CONNECTION = True
+RECONNECT_DELAY_MIN = 5  # seconds
+RECONNECT_DELAY_MAX = 60  # seconds
 DPT9_INVALID = 0x7FFF
 
 
@@ -91,6 +105,33 @@ def decode_dpt9(raw: bytes) -> float | None:
     if value & 0x8000:
         mantissa -= 2048
     return round(0.01 * mantissa * (1 << exponent), 2)
+
+
+def parse_thermostat_payload(payload: bytes) -> dict[str, Any]:
+    """Read the thermostat values out of a notification (or broadcast) payload.
+
+    Returns only the values that are in the payload: "temperature", "setpoint"
+    (degrees) and "heating" (True while the thermostat is heating).
+    """
+    updates: dict[str, Any] = {}
+    for key, prefix in (
+        ("temperature", THERMOSTAT_TEMPERATURE_PREFIX),
+        ("setpoint", THERMOSTAT_SETPOINT_PREFIX),
+        ("setpoint", THERMOSTAT_SETPOINT_WRITTEN_PREFIX),
+    ):
+        index = payload.find(prefix)
+        if index == -1:
+            continue
+        start = index + len(prefix)
+        value = decode_dpt9(bytes(payload[start : start + 2]))
+        if value is not None:
+            updates[key] = value
+    index = payload.find(THERMOSTAT_HEATING_PREFIX)
+    if index != -1:
+        value_index = index + len(THERMOSTAT_HEATING_PREFIX)
+        if len(payload) > value_index:
+            updates["heating"] = payload[value_index] != 0
+    return updates
 
 
 # --- Room thermostat commands (taken from a Bluetooth HCI log of the Gira app) ---
@@ -391,6 +432,16 @@ class GiraPassiveBluetoothDataUpdateCoordinator(PassiveBluetoothDataUpdateCoordi
         # The base class marks the device available and notifies the listeners.
         super()._async_handle_bluetooth_event(service_info, change)
 
+    @callback
+    def async_apply_thermostat_update(self, updates: dict[str, Any]) -> None:
+        """Merge values received over the GATT connection and tell the entities."""
+        data = dict(self.data or {})
+        if all(data.get(key) == value for key, value in updates.items()):
+            return
+        data.update(updates)
+        self.data = data
+        self.async_update_listeners()
+
     @staticmethod
     def _read_bytes(
         manufacturer_data: bytes, prefix: bytearray, length: int
@@ -457,6 +508,88 @@ class GiraBLEClient:
         self._last_used = 0.0
         # Requests waiting for their answer from the thermostat, see response_key
         self._pending: dict[tuple[int, bytes, int], asyncio.Future[bytes]] = {}
+        # Thermostat: values from notifications are handed to this callback
+        self._update_callback: Callable[[dict[str, Any]], None] | None = None
+        # Thermostat: permanent connection, kept alive by a background task
+        self._persistent = False
+        self._keepalive_task: asyncio.Task | None = None
+        self._disconnected = asyncio.Event()
+
+    def set_update_callback(self, callback_: Callable[[dict[str, Any]], None]) -> None:
+        """Set where the values from the thermostat's notifications are sent."""
+        self._update_callback = callback_
+
+    def async_start_persistent(self) -> None:
+        """Keep a connection to the thermostat open all the time.
+
+        The heating status only arrives as a notification over an open connection.
+        A background task opens the connection and opens it again after it dropped.
+        """
+        if (
+            not self._thermostat
+            or not THERMOSTAT_PERSISTENT_CONNECTION
+            or self._keepalive_task is not None
+        ):
+            return
+        self._persistent = True
+        self._keepalive_task = self.hass.async_create_background_task(
+            self._async_keepalive_loop(),
+            f"girea_system_3000 keepalive {self.address}",
+        )
+
+    async def _async_keepalive_loop(self) -> None:
+        """Open the connection, wait until it drops, open it again."""
+        delay = RECONNECT_DELAY_MIN
+        while True:
+            try:
+                async with self._lock:
+                    if self._client is None or not self._client.is_connected:
+                        await self._async_connect_persistent()
+                    else:
+                        # A command opened the connection in the meantime
+                        self._disconnected.clear()
+                delay = RECONNECT_DELAY_MIN
+                await self._disconnected.wait()
+                LOGGER.debug("The connection to %s dropped, opening it again.", self.name)
+                await asyncio.sleep(RECONNECT_DELAY_MIN)
+            except (BleakError, TimeoutError, HomeAssistantError) as e:
+                LOGGER.debug(
+                    "No connection to %s (%s), trying again in %s s.", self.name, e, delay
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RECONNECT_DELAY_MAX)
+            except Exception:  # noqa: BLE001 - the task must not die
+                LOGGER.exception("Unexpected error in the connection to %s", self.name)
+                await asyncio.sleep(RECONNECT_DELAY_MAX)
+
+    async def _async_connect_persistent(self) -> None:
+        """Connect, enable notifications and keep the connection open."""
+        device = bluetooth.async_ble_device_from_address(self.hass, self.address)
+        if not device:
+            raise _error("device_not_found", name=self.name, address=self.address)
+        self._disconnected.clear()
+        LOGGER.debug("Opening the permanent connection to %s (%s).", self.name, self.address)
+        async with asyncio.timeout(COMMAND_TIMEOUT):
+            client = await establish_connection(
+                BleakClient,
+                device,
+                self.name,
+                disconnected_callback=self._on_disconnected,
+                pair=True,
+                max_attempts=MAX_CONNECT_ATTEMPTS,
+            )
+            try:
+                await client.start_notify(
+                    GIRA_NOTIFY_CHARACTERISTIC_UUID, self._on_notification
+                )
+            except BaseException:
+                await self._async_disconnect(client)
+                raise
+        if not client.is_connected:
+            raise BleakError("connection closed again right after connecting")
+        self._client = client
+        self._notify_client = client
+        LOGGER.debug("The permanent connection to %s is open.", self.name)
 
     async def send_command(self, command: bytearray) -> None:
         """Send a command, using the open connection if there is one.
@@ -620,6 +753,10 @@ class GiraBLEClient:
         """Hand answers to the waiting requests and log everything else."""
         data = bytes(data)
         LOGGER.debug("Notification from %s: %s", self.name, data.hex())
+        updates = parse_thermostat_payload(data)
+        if updates and self._update_callback is not None:
+            # The callback of the Bluetooth stack may run outside the event loop
+            self.hass.loop.call_soon_threadsafe(self._update_callback, updates)
         key = response_key(data)
         future = self._pending.pop(key, None) if key else None
         if future is None or future.done():
@@ -644,9 +781,12 @@ class GiraBLEClient:
         if self._client is client:
             LOGGER.debug("The connection to %s was closed.", self.name)
             self._client = None
+            self._disconnected.set()
 
     def _schedule_idle_disconnect(self) -> None:
         """Close the connection after IDLE_DISCONNECT_DELAY seconds without a command."""
+        if self._persistent:
+            return  # the connection is meant to stay open
         self._cancel_idle_timer()
         self._idle_timer = async_call_later(
             self.hass, IDLE_DISCONNECT_DELAY, self._async_idle_disconnect
@@ -677,6 +817,11 @@ class GiraBLEClient:
 
     async def async_shutdown(self) -> None:
         """Close the connection, e.g. when the config entry is unloaded."""
+        self._persistent = False
+        if self._keepalive_task is not None:
+            self._keepalive_task.cancel()
+            await asyncio.gather(self._keepalive_task, return_exceptions=True)
+            self._keepalive_task = None
         self._cancel_idle_timer()
         async with self._lock:
             await self._async_drop_connection()

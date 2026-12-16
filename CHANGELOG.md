@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- High resolution brand icon (`icon@2x.png`, 512x512).
+
+### Changed
+- `icon.png` resized from 600x600 to 256x256, as required by the Home Assistant
+  brand image specification.
+
 ## Release 1.2.0
 
 ### Added

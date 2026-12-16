@@ -4,6 +4,7 @@
 
 ### Added
 - High resolution brand icon (`icon@2x.png`, 512x512).
+- Landscape brand logo (`logo.png`, `logo@2x.png`), shown on the device page.
 
 ### Changed
 - `icon.png` resized from 600x600 to 256x256, as required by the Home Assistant
